@@ -1,10 +1,7 @@
-const express = require('express');
-const axios = require('axios');
-const cors = require('cors');
-const { v4: uuidv4 } = require('uuid');
-const dotenv = require('dotenv');
-const fs = require('fs'); // Для certs в Gigachat
-const https = require('https'); // Для custom agent
+import express from 'express';
+import axios from 'axios';
+import cors from 'cors';
+import dotenv from 'dotenv';
 
 dotenv.config();
 
@@ -12,11 +9,9 @@ const app = express();
 app.use(cors({ origin: 'http://localhost:5173' })); // Или '*' для всех
 app.use(express.json());
 
-app.post('/api/analyze', async (req, res) => {
-  const { text, provider } = req.body;
-  if (!text) return res.status(400).json({ error: 'Text is empty' });
+const RESULT = "{\n  \"overallScore\": 95,\n  \"skills\": [\n    { \"name\": \"React\", \"percentage\": 95, \"comment\": \"Extensive experience and demonstrable optimization results\" },\n    { \"name\": \"Typescript\", \"percentage\": 90, \"comment\": \"Significant practical experience and mastery in real projects\" },\n    { \"name\": \"Redux\", \"percentage\": 85, \"comment\": \"Strong experience and knowledge indicated through use in several projects\" },\n    { \"name\": \"Effector\", \"percentage\": 75, \"comment\": \"Hands-on experience in a major project\" },\n    { \"name\": \"Team Leadership\", \"percentage\": 80, \"comment\": \"2+ years of experience leading cross-functional teams\" },\n    { \"name\": \"Angular\", \"percentage\": 60, \"comment\": \"Although not demonstrated, Angular skill is mentioned.\" }\n  ],\n  \"experience\": { \"years\": 8, \"comment\": \"Multiple professional roles, heavily focused on frontend development\" },\n  \"strengths\": [\n    \"Strong experience with multiple frontend technologies\",\n    \"Proven track record in performance optimization and application scalability\",\n    \"Experience in team leadership and establishing development processes\",\n    \"Exposure to different sectors and types of development work\"\n  ],\n  \"weaknesses\": [\n    \"Not much evidence of backend experience\",\n    \"No mention of skills outside web development\"\n  ],\n  \"recommendations\": [\n    \"Consider further developing backend skills to become a full-stack developer\",\n    \"Incorporate examples of work outside the web development sphere, if any\",\n    \"Consider showcasing experience with databases and other crucial components of application development\"\n  ]\n}"
 
-  const systemPrompt = `Ты анализатор резюме. Верни ответ СТРОГО в формате JSON без лишнего текста. Структура:
+const CV_RESUME_ANALYZE_PROMPT = `Ты анализатор резюме. Верни ответ СТРОГО в формате JSON без лишнего текста. Структура:
   {
     "overallScore": число от 0 до 100,
     "skills": массив объектов [{ "name": "Навык", "percentage": число от 0 до 100, "comment": "Комментарий" }],
@@ -25,7 +20,15 @@ app.post('/api/analyze', async (req, res) => {
     "weaknesses": массив строк,
     "recommendations": массив строк
   }
-  Анализируй резюме на основе текста. Придумай реалистичные проценты для навыков.`;
+  Анализируй резюме на основе текста. Придумай реалистичные проценты для навыков.`
+
+
+
+app.post('/api/analyze', async (req, res) => {
+  const { text, provider } = req.body;
+  if (!text) return res.status(400).json({ error: 'Text is empty' });
+
+  const systemPrompt = CV_RESUME_ANALYZE_PROMPT;
 
   const textToAnalyze = text.slice(0, 4000);
   const messages = [
@@ -46,20 +49,22 @@ app.post('/api/analyze', async (req, res) => {
         headers = { Authorization: `Bearer ${process.env.OPENAI_KEY}` };
         payload = { messages, model: 'gpt-4o' };
         break;
-      case 'gigachat':
-        const token = await getGigachatToken();
-        apiUrl = 'https://gigachat.devices.sberbank.ru/api/v1/chat/completions';
-        headers = { Authorization: `Bearer ${token}` };
-        payload = { messages, model: 'GigaChat:latest' };
+      case 'openrouter':
+        apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
+        headers = {
+          Authorization: `Bearer ${process.env.OPENROUTER_KEY}`,
+          'Content-Type': 'application/json',
+        };
+        payload = {
+          messages,
+          model: 'openai/gpt-4' // Или любая, e.g., 'openai/gpt-4o', 'anthropic/claude-3-opus'. Список в docs.
+        };
         break;
-      // Добавь case для 'yandex' аналогично (getYandexToken и т.д.)
       default:
         return res.status(400).json({ error: 'Unknown provider' });
     }
 
     const response = await axios.post(apiUrl, payload, { headers, timeout: 30000 });
-    console.log('Full API response:', response.data); // Лог для дебага
-
     if (response.data.error) {
       return res.status(502).json({ error: response.data.error.message || 'API error' });
     }
@@ -75,37 +80,5 @@ app.post('/api/analyze', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-
-async function getGigachatToken() {
-  const rqUID = uuidv4();
-  const payload = 'scope=GIGACHAT_API_PERS'; // Или GIGACHAT_API_B2B
-
-  // Certs для TLS (скачай и укажи пути)
-  const rootCA = fs.readFileSync('certs/russian_trusted_root_ca_pem.crt');
-  const subCA = fs.readFileSync('certs/russian_trusted_sub_ca_pem.crt');
-  const agent = new https.Agent({ ca: [rootCA, subCA] }); // Custom CA
-
-  const response = await axios.post(
-    'https://ngw.devices.sberbank.ru:9443/api/v2/oauth',
-    payload,
-    {
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept': 'application/json',
-        'Authorization': `Basic ${Buffer.from(`${process.env.GIGACHAT_CLIENT_ID}:${process.env.GIGACHAT_CLIENT_SECRET}`).toString('base64')}`,
-        'RqUID': rqUID,
-      },
-      httpsAgent: agent, // Custom agent для certs
-    }
-  );
-
-  if (response.status !== 200) {
-    throw new Error(`Gigachat auth failed: ${response.status} - ${JSON.stringify(response.data)}`);
-  }
-
-  return response.data.access_token;
-}
-
-// Для Yandex добавь async getYandexToken() аналогично
 
 app.listen(3001, () => console.log('Server running on port 3001'));
